@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "reference_mode": "image_mean",
+  "grid": {
+    "mode": "fixed",
+    "rows": 10,
+    "cols": 10,
+    "adaptive_block_size_px": 120
+  },
+  "thresholds": {
+    "excellent_de": 0.8,
+    "acceptable_de": 1.5,
+    "tolerance_ratio": 0.05,
+    "hsv_good": 0.9,
+    "hsv_acceptable": 0.8,
+    "hsv_warning": 0.7
+  },
+  "hsv": {
+    "hue_bins": 36,
+    "sv_bins": 32,
+    "min_saturation": 0.05,
+    "align_hue_to_reference": true
+  },
+  "preprocess": {
+    "gaussian_sigma_px": 1.0,
+    "artifact_local_median_ksize": 5,
+    "artifact_delta_e_threshold": 2.0,
+    "artifact_same_color_de": 1.0,
+    "artifact_max_area_px": 100,
+    "min_block_valid_ratio": 0.5,
+    "auto_roi_border_fraction": 0.02,
+    "auto_roi_border_sigma": 6.0,
+    "auto_roi_min_foreground_ratio": 0.01,
+    "auto_roi_max_foreground_ratio": 0.999,
+    "auto_roi_min_component_ratio": 0.0005
+  },
+  "roi": {
+    "mode": "manual",
+    "rect": null
+  }
+}

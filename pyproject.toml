@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glaze-uniformity"
+version = "0.1.0"
+description = "陶瓷釉面匀度图像测量系统"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy",
+    "opencv-python-headless",
+    "scikit-image",
+    "pillow",
+    "PySide6",
+    "matplotlib",
+    "python-docx",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.gui-scripts]
+glaze-uniformity = "glaze_uniformity.ui.app:main"
+
+[tool.setuptools.packages.find]
+include = ["glaze_uniformity*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

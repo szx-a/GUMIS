@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# 本地运行产物
+outputs/
+data/synthetic/
+*.log
+
+# Word 临时锁文件
+~$*.docx
+
+# IDE
+.vscode/
+.idea/
+
+# 不随仓库发布的本地文件
+AGENT.md
+匀釉测量.md
+匀釉测量.docx
+tests/
