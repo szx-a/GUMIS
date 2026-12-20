@@ -7,11 +7,13 @@ from .exporters import (
     measurement_to_dict,
     repeatability_to_dict,
     write_blocks_csv,
+    write_hsv_histogram_csv,
     write_measurement_json,
     write_repeatability_csv,
     write_repeatability_json,
 )
 from .heatmap import heatmap_matrix, render_heatmap
+from .hsv_histogram import render_hsv_histogram
 
 __all__ = [
     "export_bundle",
@@ -19,9 +21,11 @@ __all__ = [
     "heatmap_matrix",
     "measurement_to_dict",
     "render_heatmap",
+    "render_hsv_histogram",
     "repeatability_to_dict",
     "write_blocks_csv",
     "write_docx_report",
+    "write_hsv_histogram_csv",
     "write_measurement_json",
     "write_repeatability_csv",
     "write_repeatability_json",

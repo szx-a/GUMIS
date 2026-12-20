@@ -77,6 +77,31 @@ class HsvSummary:
     n_blocks_correlated: int
 
 
+@dataclass(frozen=True)
+class HsvHistogramData:
+    """有效分块 H/S/V 直方图的面积加权分布统计。
+
+    每个通道保存逐分箱的加权均值以及 P5/P95 分布带，用于输出 HSV 直方图。
+    H 使用的是未对齐的原始直方图；相关性计算中的色相圆周对齐仍单独进行。
+    """
+
+    hue_bins: int
+    sv_bins: int
+    n_blocks: int
+    n_hue_blocks: int
+    n_s_blocks: int
+    n_v_blocks: int
+    mean_h: np.ndarray | None
+    p5_h: np.ndarray | None
+    p95_h: np.ndarray | None
+    mean_s: np.ndarray | None
+    p5_s: np.ndarray | None
+    p95_s: np.ndarray | None
+    mean_v: np.ndarray | None
+    p5_v: np.ndarray | None
+    p95_v: np.ndarray | None
+
+
 def _validate_hsv_inputs(hsv: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     hsv_array = np.asarray(hsv, dtype=np.float64)
     mask_array = np.asarray(mask)
@@ -376,4 +401,95 @@ def summarize_hsv(
         level=level,
         area_share_below_warning=area_share_below_warning,
         n_blocks_correlated=int(r_values.size),
+    )
+
+
+def _histogram_band(
+    histograms: Sequence[HsvHistograms],
+    weights: np.ndarray,
+    attribute: str,
+    bins: int,
+    channel: str,
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, int]:
+    """汇总一个通道的分块直方图：加权平均与 P5/P95 分布带。"""
+    arrays: list[np.ndarray] = []
+    selected_weights: list[float] = []
+    for histogram, weight in zip(histograms, weights):
+        values = getattr(histogram, attribute)
+        if values is None:
+            continue
+        array = np.asarray(values, dtype=np.float64)
+        if array.ndim != 1 or array.size != bins:
+            raise ValueError(f"{channel} 直方图长度与分箱数 {bins} 不一致")
+        if not np.all(np.isfinite(array)) or np.any(array < 0.0):
+            raise ValueError(f"{channel} 直方图包含无效频率")
+        arrays.append(array)
+        selected_weights.append(float(weight))
+    if not arrays:
+        return None, None, None, 0
+
+    stack = np.vstack(arrays)
+    weight_array = np.asarray(selected_weights, dtype=np.float64)
+    total = float(np.sum(weight_array))
+    if total <= 0.0:
+        raise ValueError("直方图权重之和必须大于 0")
+    mean = np.sum(stack * weight_array[:, None], axis=0) / total
+    p5 = np.asarray(
+        [weighted_quantile(stack[:, index], weight_array, 0.05) for index in range(bins)],
+        dtype=np.float64,
+    )
+    p95 = np.asarray(
+        [weighted_quantile(stack[:, index], weight_array, 0.95) for index in range(bins)],
+        dtype=np.float64,
+    )
+    return mean, p5, p95, len(arrays)
+
+
+def summarize_histograms(
+    histograms: Sequence[HsvHistograms],
+    weights_px: Sequence[int],
+    *,
+    hue_bins: int,
+    sv_bins: int,
+) -> HsvHistogramData:
+    """生成有效分块的 H/S/V 直方图面积加权分布统计。
+
+    weights_px 为各有效分块的有效像素数。H 仅使用含有效色相的分块；
+    没有可靠色相像素（例如近中性色）时对应统计为 None。
+    """
+    if hue_bins < 2 or sv_bins < 1:
+        raise ValueError("直方图分箱数无效")
+    if len(histograms) == 0:
+        raise ValueError("没有可汇总的直方图")
+    if len(histograms) != len(weights_px):
+        raise ValueError("直方图数量与权重数量必须一致")
+    weights = np.asarray(weights_px, dtype=np.float64)
+    if weights.ndim != 1 or not np.all(np.isfinite(weights)) or np.any(weights <= 0.0):
+        raise ValueError("直方图权重必须为正值")
+
+    mean_h, p5_h, p95_h, n_hue = _histogram_band(
+        histograms, weights, "hist_h", hue_bins, "H"
+    )
+    mean_s, p5_s, p95_s, n_s = _histogram_band(
+        histograms, weights, "hist_s", sv_bins, "S"
+    )
+    mean_v, p5_v, p95_v, n_v = _histogram_band(
+        histograms, weights, "hist_v", sv_bins, "V"
+    )
+    return HsvHistogramData(
+        hue_bins=hue_bins,
+        sv_bins=sv_bins,
+        n_blocks=len(histograms),
+        n_hue_blocks=n_hue,
+        n_s_blocks=n_s,
+        n_v_blocks=n_v,
+        mean_h=mean_h,
+        p5_h=p5_h,
+        p95_h=p95_h,
+        mean_s=mean_s,
+        p5_s=p5_s,
+        p95_s=p95_s,
+        mean_v=mean_v,
+        p5_v=p5_v,
+        p95_v=p95_v,
     )

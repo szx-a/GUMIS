@@ -56,6 +56,7 @@ from ..formatting import format_percent
 from ..io.image_loader import load_rgb_image
 from ..report.exporters import export_bundle
 from ..report.heatmap import render_heatmap
+from ..report.hsv_histogram import render_hsv_histogram
 from .image_canvas import RoiImageCanvas
 from .repeatability_dialog import RepeatabilityDialog
 from .utils import safe_filename, unique_export_directory
@@ -83,9 +84,17 @@ GRADE_STYLES = {
     "不合格": "color: #C00000; font-size: 17px; font-weight: bold;",
 }
 _UNSET_STYLE = "color: #777777; font-size: 16px; font-weight: bold;"
+_HSV_BANNER_PENDING_TEXT = "HSV 辅助筛查：尚未测量\n辅助指标，不参与最终等级判定"
+_HSV_BANNER_STYLES: dict[str | None, tuple[str, str, str]] = {
+    "good": ("#1E7A3C", "#E8F5E9", "#7CB88C"),
+    "acceptable": ("#0B4F7A", "#E3F2FD", "#64A8D1"),
+    "warning": ("#8A4B00", "#FFF4E0", "#E0A030"),
+    "alarm": ("#9B1C1C", "#FDE8E8", "#D46A6A"),
+    None: ("#555555", "#F2F2F2", "#BDBDBD"),
+}
 _RESULT_PLACEHOLDER_HTML = (
     "<p style='color:#777777;'>打开图像、设置 ROI 与参数后点击“运行测量”。<br>"
-    "热力图、逐块数据与结果摘要会显示在这里。</p>"
+    "热力图、HSV 直方图、逐块数据与结果摘要会显示在这里。</p>"
 )
 
 
@@ -107,6 +116,37 @@ def _hsv_level_label(level: str | None) -> str:
     if level is None:
         return "不可用"
     return HSV_LEVEL_LABELS.get(level, level)
+
+
+def _hsv_banner_style(level: str | None) -> str:
+    text_color, background, border = _HSV_BANNER_STYLES.get(
+        level, _HSV_BANNER_STYLES[None]
+    )
+    return (
+        "QLabel {"
+        f"color: {text_color}; background-color: {background}; "
+        f"border: 2px solid {border}; border-radius: 6px; padding: 8px; "
+        "font-size: 12px; font-weight: bold;"
+        "}"
+    )
+
+
+def _hsv_banner_text(result: MeasurementResult) -> str:
+    hsv = result.hsv
+    if hsv.block_r_min is None:
+        detail = "综合相关不可用；请结合 ΔE00 与图像复核。"
+    else:
+        detail = (
+            f"综合相关最低值 {_fmt_optional(hsv.block_r_min, 3)}；"
+            f"综合均值 {_fmt_optional(hsv.block_r_mean, 3)}；"
+            f"低于 {result.config.thresholds.hsv_warning:g} 面积占比 "
+            f"{format_percent(hsv.area_share_below_warning)}"
+        )
+    return (
+        f"HSV 辅助筛查：{_hsv_level_label(hsv.level)}　｜　"
+        "辅助指标，不参与最终等级判定\n"
+        f"{detail}"
+    )
 
 
 def _ensure_json_suffix(path: str) -> str:
@@ -207,6 +247,26 @@ class MainWindow(QMainWindow):
         self._block_stack.addWidget(self._block_table)
         blocks_layout.addWidget(self._block_stack, 1)
         self._tabs.addTab(blocks_tab, "分区数据")
+
+        self._hsv_histogram_label = ImagePreviewLabel(
+            "运行测量后在此显示 HSV 直方图（辅助筛查）"
+        )
+        hsv_tab = QWidget()
+        hsv_layout = QVBoxLayout(hsv_tab)
+        hsv_layout.setContentsMargins(8, 8, 8, 8)
+        hsv_note = QLabel(
+            "辅助指标：仅作预警，不参与最终等级判定。"
+            "曲线为参考分布与分块面积加权分布带（P5–P95）。"
+        )
+        hsv_note.setStyleSheet("color: #666666;")
+        hsv_note.setWordWrap(True)
+        hsv_layout.addWidget(hsv_note)
+        hsv_layout.addWidget(self._hsv_histogram_label, 1)
+        self._tabs.addTab(hsv_tab, "HSV 直方图（辅助）")
+        self._hsv_tab_index = self._tabs.count() - 1
+        self._tabs.setTabToolTip(
+            self._hsv_tab_index, "HSV 直方图仅作辅助预警，不参与最终等级判定"
+        )
 
         # 右侧设置与结果区域：设置与结果分页，运行/导出按钮固定可见
         right_panel = QWidget()
@@ -339,6 +399,11 @@ class MainWindow(QMainWindow):
         self._grade_label.setWordWrap(True)
         self._grade_label.setStyleSheet(_UNSET_STYLE)
         result_layout.addWidget(self._grade_label)
+        self._hsv_banner = QLabel(_HSV_BANNER_PENDING_TEXT)
+        self._hsv_banner.setWordWrap(True)
+        self._hsv_banner.setTextFormat(Qt.TextFormat.PlainText)
+        self._hsv_banner.setStyleSheet(_hsv_banner_style(None))
+        result_layout.addWidget(self._hsv_banner)
         self._result_browser = QTextBrowser()
         self._result_browser.setOpenExternalLinks(False)
         self._result_browser.setMinimumHeight(280)
@@ -633,8 +698,12 @@ class MainWindow(QMainWindow):
         self._canvas.set_auto_roi(None)
         self._grade_label.setText("尚未测量")
         self._grade_label.setStyleSheet(_UNSET_STYLE)
+        self._hsv_banner.setText(_HSV_BANNER_PENDING_TEXT)
+        self._hsv_banner.setStyleSheet(_hsv_banner_style(None))
         self._result_browser.setHtml(_RESULT_PLACEHOLDER_HTML)
         self._heatmap_label.clear_content()
+        self._hsv_histogram_label.clear_content()
+        self._tabs.setTabText(self._hsv_tab_index, "HSV 直方图（辅助）")
         self._block_table.setRowCount(0)
         self._block_stack.setCurrentIndex(0)
         self._update_action_states()
@@ -773,6 +842,8 @@ class MainWindow(QMainWindow):
         self._grade_label.setStyleSheet(
             GRADE_STYLES.get(result.grade.label, _UNSET_STYLE)
         )
+        self._hsv_banner.setText(_hsv_banner_text(result))
+        self._hsv_banner.setStyleSheet(_hsv_banner_style(result.hsv.level))
         self._result_browser.setHtml(self._result_html(result))
 
         pixmap = QPixmap()
@@ -791,6 +862,22 @@ class MainWindow(QMainWindow):
             else:
                 self._heatmap_label.show_pixmap(pixmap)
 
+        hsv_pixmap = QPixmap()
+        try:
+            with tempfile.TemporaryDirectory(prefix="glaze_ui_hsv_") as temp_dir:
+                hsv_path = render_hsv_histogram(
+                    result, Path(temp_dir) / "hsv_histogram.png", dpi=160
+                )
+                hsv_pixmap = QPixmap(str(hsv_path))
+        except Exception as exc:  # noqa: BLE001 - 界面不应因预览失败而丢失结果
+            self._hsv_histogram_label.clear_content()
+            self.statusBar().showMessage(f"HSV 直方图预览生成失败：{exc}", 8000)
+        else:
+            if hsv_pixmap.isNull():
+                self._hsv_histogram_label.clear_content()
+            else:
+                self._hsv_histogram_label.show_pixmap(hsv_pixmap)
+
         self._populate_block_table(result)
         if result.roi.mode == "auto":
             self._auto_roi = result.roi.bbox
@@ -800,9 +887,15 @@ class MainWindow(QMainWindow):
             self._canvas.set_auto_roi(None)
         self._tabs.setCurrentIndex(1)
         self._right_tabs.setCurrentIndex(1)
+        self._tabs.setTabText(
+            self._hsv_tab_index,
+            f"HSV 直方图（{_hsv_level_label(result.hsv.level)}）",
+        )
         self._update_action_states()
         self.statusBar().showMessage(
-            f"测量完成：{result.grade.kind} {result.grade.label}", 5000
+            f"测量完成：{result.grade.kind} {result.grade.label}；"
+            f"HSV 辅助筛查：{_hsv_level_label(result.hsv.level)}",
+            5000,
         )
 
     def _result_html(self, result: MeasurementResult) -> str:
@@ -852,7 +945,7 @@ class MainWindow(QMainWindow):
                 f"剔除伪影 {result.summary.artifact_px} px</li>"
             ),
             "</ul>",
-            "<h4>HSV 辅助筛查</h4>",
+            "<h4>HSV 辅助筛查（辅助指标，不参与最终等级判定）</h4>",
             "<ul>",
             (
                 f"<li>预警等级 {_hsv_level_label(hsv.level)}；"
@@ -1196,7 +1289,7 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         QMessageBox.information(
-            self, "导出完成", f"已导出热力图、CSV、JSON 与 Word 报告到：\n{target}"
+            self, "导出完成", f"已导出热力图、HSV 直方图、CSV、JSON 与 Word 报告到：\n{target}"
         )
 
     def _show_help(self) -> None:
@@ -1208,8 +1301,8 @@ class MainWindow(QMainWindow):
             "（可选空白背景图）。\n"
             "3. 选择参考模式：整图均值用于图内均匀性；标准样模式需先载入或创建标准样参考。\n"
             "4. 设置网格与阈值，点击“运行测量”。\n"
-            "5. 查看热力图、逐块数据与结果摘要，点击“导出全部”输出"
-            "热力图 PNG、CSV、JSON 与 Word 报告。\n"
+            "5. 查看热力图、HSV 直方图（辅助）、逐块数据与结果摘要，点击“导出全部”输出"
+            "热力图与 HSV 直方图 PNG、CSV、JSON、Word 报告。\n"
             "6. 选择多张同尺寸、同位置图像点击“重复测量（多图）”"
             "可计算各项指标的均值与样本标准差。\n\n"
             "视图操作：滚轮缩放，右键拖动平移，双击适应窗口。\n\n"
@@ -1225,7 +1318,7 @@ class MainWindow(QMainWindow):
             f"{APP_TITLE}  v{__version__}\n\n"
             "核心定量：CIELAB + CIEDE2000（float64）；\n"
             "辅助筛查：HSV 直方图相关；\n"
-            "输出：热力图 PNG、分区 CSV、指标 JSON、Word 报告；\n"
+            "输出：热力图/HSV 直方图 PNG、分区/直方图 CSV、指标 JSON、Word 报告；\n"
             "相机采集接口：已预留，尚未接入。\n\n"
             "阈值与 HSV 档位为可配置内控默认值，待实物样件标定。",
         )

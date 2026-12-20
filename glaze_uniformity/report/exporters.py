@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..core.hsv import HSV_LEVEL_LABELS
 from ..core.models import MeasurementResult
 from ..core.repeatability import RepeatabilitySummary
 from ..serialization import to_builtin
@@ -40,6 +41,17 @@ BLOCK_CSV_HEADER = (
     "le_excellent",
     "le_acceptable",
     "gt_acceptable",
+)
+HSV_HISTOGRAM_CSV_HEADER = (
+    "channel",
+    "bin_index_1based",
+    "bin_left",
+    "bin_right",
+    "reference",
+    "block_mean",
+    "p5",
+    "p95",
+    "n_blocks",
 )
 
 
@@ -85,6 +97,20 @@ def measurement_to_dict(result: MeasurementResult) -> dict[str, Any]:
         "reference": to_builtin(result.reference),
         "summary": to_builtin(result.summary),
         "hsv": to_builtin(result.hsv),
+        "hsv_auxiliary": {
+            "role": "auxiliary_only",
+            "level": result.hsv.level,
+            "level_label": (
+                HSV_LEVEL_LABELS.get(result.hsv.level, result.hsv.level)
+                if result.hsv.level is not None
+                else "不可用"
+            ),
+            "notice": (
+                "HSV 直方图与相关系数仅作辅助筛查和预警，不参与最终等级判定；"
+                "最终等级由 CIELAB ΔE00 面积占比规则决定。"
+            ),
+        },
+        "hsv_histograms": to_builtin(result.hsv_histograms),
         "grade": to_builtin(result.grade),
         "warnings": list(result.warnings),
         # 首版使用本地图片输入；相机接入后在此记录曝光、增益、白平衡等参数。
@@ -141,6 +167,71 @@ def write_blocks_csv(result: MeasurementResult, path: str | Path) -> Path:
     return _write_atomic_text(path, stream.getvalue(), encoding="utf-8-sig")
 
 
+def write_hsv_histogram_csv(result: MeasurementResult, path: str | Path) -> Path:
+    """写入 H/S/V 直方图分布数据（参考分布与分块面积加权分布带）。
+
+    每个通道每行一个分箱。H 的参考直方图或分块统计不可用时对应单元格为空。
+    这些数据正是 HSV 直方图 PNG 的数值来源；H 为未对齐的原始色相分布。
+    """
+    if not isinstance(result, MeasurementResult):
+        raise TypeError("result 必须是 MeasurementResult")
+    histogram_data = result.hsv_histograms
+    if histogram_data is None:
+        raise ValueError("测量结果缺少 HSV 直方图统计数据")
+
+    def value_at(values, index):
+        return None if values is None else float(values[index])
+
+    reference = result.reference.hsv
+    channels = (
+        (
+            "H",
+            histogram_data.hue_bins,
+            reference.hist_h,
+            histogram_data.mean_h,
+            histogram_data.p5_h,
+            histogram_data.p95_h,
+            histogram_data.n_hue_blocks,
+        ),
+        (
+            "S",
+            histogram_data.sv_bins,
+            reference.hist_s,
+            histogram_data.mean_s,
+            histogram_data.p5_s,
+            histogram_data.p95_s,
+            histogram_data.n_s_blocks,
+        ),
+        (
+            "V",
+            histogram_data.sv_bins,
+            reference.hist_v,
+            histogram_data.mean_v,
+            histogram_data.p5_v,
+            histogram_data.p95_v,
+            histogram_data.n_v_blocks,
+        ),
+    )
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(HSV_HISTOGRAM_CSV_HEADER)
+    for channel, bins, ref_values, mean, p5, p95, n_blocks in channels:
+        for index in range(bins):
+            row = (
+                channel,
+                index + 1,
+                index / bins,
+                (index + 1) / bins,
+                value_at(ref_values, index),
+                value_at(mean, index),
+                value_at(p5, index),
+                value_at(p95, index),
+                n_blocks,
+            )
+            writer.writerow([_format_cell(value) for value in row])
+    return _write_atomic_text(path, stream.getvalue(), encoding="utf-8-sig")
+
+
 def repeatability_to_dict(summary: RepeatabilitySummary) -> dict[str, Any]:
     """把重复性统计结果转换为 JSON 可序列化的字典。"""
     if not isinstance(summary, RepeatabilitySummary):
@@ -186,26 +277,35 @@ def write_repeatability_csv(summary: RepeatabilitySummary, path: str | Path) -> 
 
 
 def export_bundle(result: MeasurementResult, output_dir: str | Path) -> dict[str, Path]:
-    """生成一次测量的完整输出：热力图 PNG、分区 CSV、指标 JSON、Word 报告。
+    """生成一次测量的完整输出：热力图/HSV 直方图 PNG、分区/直方图 CSV、指标 JSON、Word 报告。
 
-    文件名固定为：热力图.png、分区数据.csv、指标.json、报告.docx。
+    文件名固定为：热力图.png、HSV直方图.png、分区数据.csv、HSV直方图数据.csv、
+    指标.json、报告.docx。
     """
     from .docx_report import write_docx_report
     from .heatmap import render_heatmap
+    from .hsv_histogram import render_hsv_histogram
 
     if not isinstance(result, MeasurementResult):
         raise TypeError("result 必须是 MeasurementResult")
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     heatmap_path = render_heatmap(result, directory / "热力图.png")
+    hsv_histogram_path = render_hsv_histogram(result, directory / "HSV直方图.png")
     csv_path = write_blocks_csv(result, directory / "分区数据.csv")
+    hsv_csv_path = write_hsv_histogram_csv(result, directory / "HSV直方图数据.csv")
     json_path = write_measurement_json(result, directory / "指标.json")
     docx_path = write_docx_report(
-        result, directory / "报告.docx", heatmap_path=heatmap_path
+        result,
+        directory / "报告.docx",
+        heatmap_path=heatmap_path,
+        hsv_histogram_path=hsv_histogram_path,
     )
     return {
         "heatmap": heatmap_path,
+        "hsv_histogram": hsv_histogram_path,
         "blocks_csv": csv_path,
+        "hsv_histogram_csv": hsv_csv_path,
         "metrics_json": json_path,
         "report_docx": docx_path,
     }

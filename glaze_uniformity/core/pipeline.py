@@ -24,6 +24,7 @@ from .hsv import (
     compute_histograms,
     correlate_block,
     pairwise_correlations,
+    summarize_histograms,
     summarize_hsv,
 )
 from .metrics import summarize_delta_e
@@ -334,6 +335,12 @@ def _measure(
 
     pairwise = pairwise_correlations(histograms, reference.hsv, config.hsv)
     hsv_summary = summarize_hsv(correlations, weights, pairwise, config.thresholds)
+    histogram_data = summarize_histograms(
+        histograms,
+        weights,
+        hue_bins=config.hsv.hue_bins,
+        sv_bins=config.hsv.sv_bins,
+    )
     delta_summary = summarize_delta_e(
         [float(record["delta_e00"]) for record in valid_records],
         weights,
@@ -491,6 +498,7 @@ def _measure(
         grade=grade,
         blocks=tuple(blocks_out),
         warnings=tuple(warnings_list),
+        hsv_histograms=histogram_data,
     )
 
 

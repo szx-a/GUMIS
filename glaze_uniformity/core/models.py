@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import MeasurementConfig
-from .hsv import HsvHistograms, HsvSummary
+from .hsv import HsvHistogramData, HsvHistograms, HsvSummary
 from .metrics import DeltaESummary
 
 RESULT_SCHEMA_VERSION = 1
@@ -130,3 +130,5 @@ class MeasurementResult:
     grade: GradeInfo
     blocks: tuple[BlockMeasurement, ...]
     warnings: tuple[str, ...]
+    # 有效分块直方图的面积加权分布统计；旧调用方可不传。
+    hsv_histograms: HsvHistogramData | None = None
